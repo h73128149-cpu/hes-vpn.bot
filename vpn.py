@@ -222,6 +222,7 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)")
 
 
+
 def audit_event(actor_id, event, details=""):
     try:
         with db() as conn:
@@ -518,6 +519,21 @@ def help_command(message):
         "/cancel — لغو عملیات جاری\\n"
         "برای پشتیبانی هم از بخش «پشتیبانی و تیکت» استفاده کنید."
     )
+
+
+@bot.message_handler(commands=["orders"])
+def user_orders_command(message):
+    if not check_membership(message.from_user.id):
+        send_membership_prompt(message.chat.id)
+        return
+    ensure_user(message.from_user)
+    with db() as conn:
+        rows = conn.execute("SELECT id,plan_name,amount,status,created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (message.from_user.id,)).fetchall()
+    if not rows:
+        bot.send_message(message.chat.id, "🧾 هنوز سفارشی برای شما ثبت نشده است.")
+        return
+    lines = [f"#{r['id']} · {r['plan_name']} · {r['amount']:,} تومان\nوضعیت: {r['status']} · {r['created_at']}" for r in rows]
+    bot.send_message(message.chat.id, "🧾 ۱۰ سفارش اخیر شما\n\n" + "\n\n".join(lines))
 
 
 @bot.message_handler(commands=["backup"])
@@ -1383,6 +1399,7 @@ try:
         telebot.types.BotCommand("start", "منوی اصلی HesVPN"),
         telebot.types.BotCommand("status", "وضعیت اشتراک من"),
         telebot.types.BotCommand("help", "راهنمای استفاده"),
+        telebot.types.BotCommand("orders", "تاریخچه سفارش‌های من"),
         telebot.types.BotCommand("cancel", "لغو عملیات جاری"),
         telebot.types.BotCommand("backup", "تهیه نسخه پشتیبان (مدیر)"),
     ])
