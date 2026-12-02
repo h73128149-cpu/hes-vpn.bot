@@ -430,9 +430,16 @@ def send_main_menu(chat_id, user_name, user_id):
     # کیبورد قدیمی Web App (Shop) را حذف و فقط دکمهٔ /start را نگه دار.
     from telebot.types import ReplyKeyboardRemove
     bot.send_message(chat_id, " ", reply_markup=ReplyKeyboardRemove())
-    start_kb = ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
-    start_kb.add(KeyboardButton("/start"))
-    bot.send_message(chat_id, "برای باز کردن دوبارهٔ منوی ربات، /start را بزنید:", reply_markup=start_kb)
+    start_kb = ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, row_width=2)
+    start_kb.add(
+        KeyboardButton("🚀 فروشگاه VIP", web_app=WebAppInfo(url=WEB_APP_URL)),
+        KeyboardButton("/start"),
+    )
+    bot.send_message(
+        chat_id,
+        "🚀 برای باز کردن فروشگاه VIP یا منوی ربات از دکمه‌های پایین استفاده کنید:",
+        reply_markup=start_kb,
+    )
 
 
 def send_plan_checkout(chat_id, user_id, price):
@@ -491,6 +498,28 @@ def cancel_current_flow(message):
     bot.send_message(message.chat.id, "✅ عملیات جاری لغو شد. برای بازگشت /start را بزنید.")
 
 
+@bot.message_handler(commands=["status"])
+def user_status_command(message):
+    """نمایش وضعیت اشتراک با همان منبع دادهٔ حساب کاربری."""
+    if not check_membership(message.from_user.id):
+        send_membership_prompt(message.chat.id)
+        return
+    ensure_user(message.from_user)
+    send_account_info(message.chat.id, message.from_user.id)
+
+
+@bot.message_handler(commands=["help"])
+def help_command(message):
+    bot.send_message(
+        message.chat.id,
+        "💜 راهنمای سریع HesVPN\\n\\n"
+        "/start — منوی اصلی و فروشگاه\\n"
+        "/status — وضعیت اشتراک و کیف پول\\n"
+        "/cancel — لغو عملیات جاری\\n"
+        "برای پشتیبانی هم از بخش «پشتیبانی و تیکت» استفاده کنید."
+    )
+
+
 @bot.message_handler(commands=["backup"])
 def admin_database_backup(message):
     if not is_admin(message.from_user.id):
@@ -541,8 +570,8 @@ def send_welcome(message):
             return
         bot.send_message(message.chat.id, "این پلن معتبر نیست؛ از فروشگاه دوباره انتخاب کنید.")
         return
-    if start_payload in ("account", "wallet", "support", "shop"):
-        if start_payload == "account":
+    if start_payload in ("account", "my_account", "wallet", "support", "shop"):
+        if start_payload in ("account", "my_account"):
             send_account_info(message.chat.id, user_id)
         elif start_payload == "wallet":
             with db() as conn:
@@ -1352,6 +1381,8 @@ init_db()
 try:
     bot.set_my_commands([
         telebot.types.BotCommand("start", "منوی اصلی HesVPN"),
+        telebot.types.BotCommand("status", "وضعیت اشتراک من"),
+        telebot.types.BotCommand("help", "راهنمای استفاده"),
         telebot.types.BotCommand("cancel", "لغو عملیات جاری"),
         telebot.types.BotCommand("backup", "تهیه نسخه پشتیبان (مدیر)"),
     ])
