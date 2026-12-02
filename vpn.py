@@ -13,7 +13,9 @@ import logging
 import json
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import tempfile
+from collections.abc import MutableMapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timedelta
 from contextlib import contextmanager
 
@@ -41,7 +43,7 @@ if ADMIN_CHAT_ID <= 0:
 
 CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
 CARD_HOLDER = os.getenv("CARD_HOLDER", "مدیر فروشگاه").strip()
-WEB_APP_URL = os.getenv("WEB_APP_URL", "https://h73128149-cpu.github.io/Mini_vpn/")
+WEB_APP_URL = os.getenv("WEB_APP_URL", "https://h73128149-cpu.github.io/Mini_vpn/")  # رابط مینی‌اپ جدا از فایل ربات است.
 BOT_USERNAME = os.getenv("BOT_USERNAME", "Hesamm_vpnbot").strip().lstrip("@")
 REQUIRED_CHANNEL = os.getenv("REQUIRED_CHANNEL", "@Hesvpnn")
 
@@ -63,10 +65,60 @@ logging.basicConfig(
 logger = logging.getLogger("telegram-shop")
 bot = telebot.TeleBot(TOKEN, parse_mode=None)
 
-# وضعیت‌های موقت؛ اطلاعات مهم پرداخت در SQLite نیز ثبت می‌شوند.
-user_orders = {}
-admin_states = {}
-active_coupons = {}
+# وضعیت‌های مکالمه در SQLite ذخیره می‌شوند تا با ری‌استارت Render از بین نروند.
+class PersistentState(MutableMapping):
+    """دیکشنری سازگار با کد فعلی، با ذخیره‌سازی دائمی در SQLite."""
+    def __init__(self, namespace):
+        self.namespace = namespace
+
+    def __getitem__(self, key):
+        with db() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE namespace=? AND state_key=?",
+                (self.namespace, str(key)),
+            ).fetchone()
+        if row is None:
+            raise KeyError(key)
+        return json.loads(row["value"])
+
+    def __setitem__(self, key, value):
+        encoded = json.dumps(value, ensure_ascii=False)
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO bot_state(namespace,state_key,value,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(namespace,state_key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (self.namespace, str(key), encoded, datetime.now().isoformat(timespec="seconds")),
+            )
+
+    def __delitem__(self, key):
+        with db() as conn:
+            cur = conn.execute(
+                "DELETE FROM bot_state WHERE namespace=? AND state_key=?",
+                (self.namespace, str(key)),
+            )
+        if cur.rowcount == 0:
+            raise KeyError(key)
+
+    def __iter__(self):
+        with db() as conn:
+            rows = conn.execute("SELECT state_key FROM bot_state WHERE namespace=?", (self.namespace,)).fetchall()
+        return iter([row["state_key"] for row in rows])
+
+    def __len__(self):
+        with db() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM bot_state WHERE namespace=?", (self.namespace,)).fetchone()[0])
+
+    def __contains__(self, key):
+        with db() as conn:
+            return conn.execute(
+                "SELECT 1 FROM bot_state WHERE namespace=? AND state_key=?",
+                (self.namespace, str(key)),
+            ).fetchone() is not None
+
+
+user_orders = PersistentState("user_orders")
+admin_states = PersistentState("admin_states")
+active_coupons = PersistentState("active_coupons")
 last_notice_scan = 0
 
 
@@ -161,6 +213,13 @@ def init_db():
                 conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_referrer ON users(referred_by)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status)")
+        # افزودهٔ سازگار؛ هیچ جدول یا رکورد قبلی حذف یا بازنویسی نمی‌شود.
+        conn.execute("""CREATE TABLE IF NOT EXISTS bot_state (
+            namespace TEXT NOT NULL, state_key TEXT NOT NULL, value TEXT NOT NULL,
+            updated_at TEXT NOT NULL, PRIMARY KEY(namespace,state_key)
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_user_created ON orders(user_id, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)")
 
 
 def audit_event(actor_id, event, details=""):
@@ -344,7 +403,7 @@ def send_membership_prompt(chat_id):
 def send_main_menu(chat_id, user_name, user_id):
     # فروشگاه از دکمهٔ پایین/شیشه‌ای حذف شده است؛ خرید سریع تمام عرض را می‌گیرد.
     markup = InlineKeyboardMarkup(row_width=2)
-    markup.add(InlineKeyboardButton("🛒 خرید سریع", callback_data="shop"))
+    markup.add(InlineKeyboardButton("💜  خرید سریع  ✦", callback_data="shop"))
     markup.add(
         InlineKeyboardButton("🎁 تست رایگان (۲۴س)", callback_data="free_test"),
         InlineKeyboardButton("👤 حساب / اشتراک من", callback_data="my_account"),
@@ -365,8 +424,7 @@ def send_main_menu(chat_id, user_name, user_id):
         markup.add(InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"))
     bot.send_message(
         chat_id,
-        f"سلام {user_name} عزیز 👋\nبه فروشگاه HesVPN خوش آمدید.\n"
-        "برای خرید روی «خرید سریع» بزنید. اگر از مینی‌شاپ آمده‌اید، پلن انتخاب‌شده در همین ربات ادامه پیدا می‌کند.",
+        f"✦ H E S V P N  P R E M I U M ✦\n\nسلام {user_name} عزیز 👋\nبه فضای اختصاصی HesVPN خوش آمدید.\n\n━━━━━━━━━━━━━━━━━━\n💎 سرویس امن، سریع و اختصاصی\n🟣 پشتیبانی و مدیریت اشتراک یکپارچه\n━━━━━━━━━━━━━━━━━━\n\nبرای شروع، یکی از خدمات زیر را انتخاب کنید.",
         reply_markup=markup,
     )
     # کیبورد قدیمی Web App (Shop) را حذف و فقط دکمهٔ /start را نگه دار.
@@ -421,6 +479,37 @@ def send_account_info(chat_id, user_id):
         body = "\n\nهنوز لینک وضعیت سرویس برای حساب شما ثبت نشده است. پس از ارسال کانفیگ، مدیر لینک وضعیت را ثبت می‌کند."
     kb.add(InlineKeyboardButton("🔙 منوی اصلی", callback_data="home"))
     bot.send_message(chat_id, f"👤 حساب من\n🆔 شناسه: {user_id}\n💳 موجودی کیف پول: {wallet:,} تومان\n📅 تاریخ انقضای ثبت‌شده در ربات: {exp}{body}", reply_markup=kb)
+
+
+@bot.message_handler(commands=["cancel"])
+def cancel_current_flow(message):
+    uid = message.from_user.id
+    user_orders.pop(uid, None)
+    active_coupons.pop(uid, None)
+    if is_admin(uid):
+        admin_states.pop(uid, None)
+    bot.send_message(message.chat.id, "✅ عملیات جاری لغو شد. برای بازگشت /start را بزنید.")
+
+
+@bot.message_handler(commands=["backup"])
+def admin_database_backup(message):
+    if not is_admin(message.from_user.id):
+        return
+    try:
+        source = sqlite3.connect(DB_PATH, timeout=20)
+        with tempfile.NamedTemporaryFile(prefix="hesvpn_backup_", suffix=".db", delete=False) as tmp:
+            backup_path = tmp.name
+        target = sqlite3.connect(backup_path)
+        source.backup(target)
+        target.close()
+        source.close()
+        with open(backup_path, "rb") as backup_file:
+            bot.send_document(message.chat.id, backup_file, caption="🛡 نسخه پشتیبان دیتابیس HesVPN")
+        os.remove(backup_path)
+        audit_event(message.from_user.id, "database_backup_created", "manual backup")
+    except Exception:
+        logger.exception("Database backup failed")
+        bot.send_message(message.chat.id, "❌ تهیه نسخه پشتیبان ناموفق بود؛ لاگ سرور را بررسی کنید.")
 
 
 @bot.message_handler(commands=["start"])
@@ -586,7 +675,7 @@ def show_shop(call):
         InlineKeyboardButton("🔙 بازگشت", callback_data="home"),
         InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
     )
-    safe_edit(call, "لطفاً پلن موردنظر خود را انتخاب کنید:", markup)
+    safe_edit(call, "💜 فروشگاه اختصاصی HesVPN\n━━━━━━━━━━━━━━━━━━\nپلن موردنظر را انتخاب کنید تا جزئیات و روش پرداخت نمایش داده شود:", markup)
 
 
 def begin_plan_purchase(call, user_id, price):
@@ -1252,7 +1341,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 def run_health_server():
     port = int(os.environ.get("PORT", "10000"))
-    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
     logger.info("Health server listening on port %s", port)
     server.serve_forever()
 
@@ -1260,6 +1349,14 @@ def run_health_server():
 # ───────────────────────── شروع ربات ─────────────────────────
 
 init_db()
+try:
+    bot.set_my_commands([
+        telebot.types.BotCommand("start", "منوی اصلی HesVPN"),
+        telebot.types.BotCommand("cancel", "لغو عملیات جاری"),
+        telebot.types.BotCommand("backup", "تهیه نسخه پشتیبان (مدیر)"),
+    ])
+except Exception:
+    logger.exception("Could not register bot commands")
 threading.Thread(target=expiry_notifier, daemon=True, name="expiry-notifier").start()
 threading.Thread(target=run_health_server, daemon=True, name="render-health-server").start()
 logger.info("Bot is running...")
